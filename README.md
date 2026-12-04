@@ -72,6 +72,29 @@ python3 scripts/check-module-symvers.py /path/to/baseline/Module.symvers /path/t
 
 `check-module-symvers.py` 报告缺失、变更和新增。缺失或变更返回非零；新增导出也要人工复核。六个检查选项是本案例的差异检查，不是完整的 Droidspaces 需求清单，请以对应版本的运行时检查为准。
 
+## 可选：IPv6 NAT（NAT66）
+
+如果只需要 IPv4，跳过这节。Android 本机能用 IPv6，不代表 NAT 容器也能用；Droidspaces v7.2.0 的 NAT66 还需要 `CONFIG_IP6_NF_NAT` 和 `CONFIG_IP6_NF_TARGET_MASQUERADE`。参见[该版本的官方内核配置](https://github.com/ravindu644/Droidspaces-OSS/blob/v7.2.0/Documentation/Kernel-Configuration.md)。
+
+1. **从已验证可启动的 Droidspaces 内核分出候选。** 保留可回退的上一版正式镜像。这个 Linux 6.6 案例保留 `CONFIG_IPV6=y`，只新增 `CONFIG_IP6_NF_NAT=y` 和 `CONFIG_IP6_NF_TARGET_MASQUERADE=y`，不顺手开启 CPU 限额、进程限额或用户命名空间。按 ROM 的流程在独立输出目录解析依赖、编译，再核对实际配置、`Module.symvers` 与原有模块签名和信任链。下面的可选检查针对这套**内建**配置，不替代 ABI 或真机验收。
+
+   ```bash
+   bash scripts/check-droidspaces-kconfig.sh /path/to/build-output/.config --ipv6-nat
+   ```
+
+2. **分别检查内核和容器。** 按前面的部署和批准流程验证手机启用新内核后，在 Android root 环境下运行 `droidspaces --json check`，确认 `ipv6_nat` 为 `1`。然后在对应容器的设置中保留 NAT 模式、关掉「禁用 IPv6」（配置为 `disable_ipv6=0`）并重启该容器。上游网络本身也要能访问 IPv6。不要把容器端口对公网开放。
+
+3. **检查重启后仍是双栈。** 在容器内分别确认 IPv4、IPv6 默认路由，再对同一双栈 HTTPS 站点发起强制 IPv4 和 IPv6 请求。Rocky 10.3 的实测结果是两次 HTTP 200；容器刚启动、尚未收到 IPv6 路由通告时，先等几秒再重测。`ipv6_nat=1` 或出现 IPv6 地址不等于能上网。
+
+   ```bash
+   ip -4 route show default
+   ip -6 route show default
+   curl --noproxy "*" -4 -fIsS --connect-timeout 8 --max-time 12 https://download.rockylinux.org/pub/rocky/
+   curl --noproxy "*" -6 -fIsS --connect-timeout 8 --max-time 12 https://download.rockylinux.org/pub/rocky/
+   ```
+
+**Rocky / NetworkManager 排障：**若 `nmcli device status` 显示网卡为 `connected (externally)`，但没有 IPv4 默认路由，先找出这个容器已有的有线配置，不照抄配置名或接口名。这个案例里，IPv6 路由通告先到，NetworkManager 采用了外部连接，没有启动原有配置的 IPv4 DHCP。经机主同意，把该配置设为 `ipv4.method auto` 和 `ipv6.method auto`，在容器内显式激活它；需要每次启动自动激活时，在容器内添加由 `NetworkManager.service` 启动后运行的 systemd 单次服务，调用 `nmcli --wait 20 connection up id <配置名> ifname <接口名>`。重启后确认 DHCP、IPv6 默认路由、DNS、双栈 HTTPS 和原有桌面入口都正常。不因此更改 Android 的系统网络策略或安全设置。
+
 ## 可选：手机本机 GNOME
 
 CLI 稳定后，使用发行版软件仓库安装 GNOME Shell、PipeWire 和 GNOME Remote Desktop。用独立非 root 用户启动 headless Wayland，会话验证出画后，再配置[单用户 headless RDP](https://github.com/GNOME/gnome-remote-desktop/blob/main/docs/configuration.md)。建议将 RDP 服务放入隔离网络，仅通过 Unix socket 转接到 Android 的 `127.0.0.1`，使用随机桌面凭据和可核对的 TLS 证书。**不要**把容器 RDP 转发到 Wi-Fi、蜂窝或公网。用官方发布的安卓 RDP 客户端保存本机连接，实测桌面画面、触控和重启后是否恢复。若软件渲染崩溃，先核对 Mesa/LLVM 与 CPU 支持，不通过关闭 SELinux 来排查。桌面转接与自启由用户另行批准，脚本不自动安装系统服务。
