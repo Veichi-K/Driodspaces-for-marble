@@ -1,0 +1,18 @@
+# Keep all device artifacts and credentials outside the repository.
+private/
+*.img
+*.Image
+*.apk
+*.so
+*.ko
+*.tar
+*.tar.gz
+*.xz
+*.zip
+*.pem
+*.key
+*.log
+*.ini
+*.config
+Module.symvers
+__pycache__/
