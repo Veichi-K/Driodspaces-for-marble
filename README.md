@@ -14,6 +14,45 @@
 
 > 按这份 README 为我的设备做 Droidspaces 适配。先只读核实设备代号、完整 ROM 构建号、内核源码 commit/KMI、当前 A/B 槽位、root 管理器和实际补丁分区。找不到匹配项就停。先独立完成基线构建、候选构建、kABI 与签名对比并交付报告。把 ADB / Fastboot 操作另列为待批准步骤，明确将影响哪个设备和分区、回退用哪个镜像。未经我批准，不刷机、不重启、不切槽、不改验证设置，也不上传我的文件。最后分别汇报 Android、root、驱动、Droidspaces、Linux 和可选桌面的实测情况。
 
+## 0. 先连手机，再让 Agent 做只读核对
+
+1. **手机端由机主操作。** 在「设置 → 关于手机」连续点「版本号／Build number」约七次，解锁开发者选项；随后在「设置 → 系统 → 开发者选项」打开「USB 调试」。PixelOS 和其他 ROM 的菜单名称可能不同，可在设置内搜索。开发者选项和 USB 调试**不等于 root，也不等于解锁 Bootloader**。参见 [Android 开发者选项说明](https://developer.android.com/studio/debug/dev-options)。
+2. **电脑端装官方工具。** 从 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 下载本机系统对应的稳定版。在 Windows 上使用同一套 `adb.exe` / `fastboot.exe`；以下命令在 Platform-Tools 目录的 PowerShell 执行，也可用已正确配置的 PATH。
+3. **接线、解锁、授权。** 用可传数据的 USB 线直连电脑，不用只充电的线；保持手机解锁，在手机上核对并接受这台可信电脑的 USB 调试 RSA 提示。不要把 ADB 暴露到公网，也不需要开启无线调试。发现多台设备时只留下目标手机，或用 `-s` 明确指定；分享截图或日志前遮掉序列号。
+4. **读状态，不写入。** `device` 才表示这次 ADB 连接可用；`unauthorized` 先回手机确认授权，`offline` 先重插线并检查 ADB 版本，列表为空先换数据线／端口、看设备管理器和 [Windows OEM USB 驱动说明](https://developer.android.com/studio/run/oem-usb)。Fastboot 是独立模式，ADB 通不代表 Windows 的 Fastboot 驱动也正常。只有机主另行批准进入 Bootloader 后，才在该界面用 `fastboot.exe devices` 核对；`is-userspace: yes` 表示 fastbootd，不是 Bootloader Fastboot。未识别设备或槽位不明就停。
+
+```powershell
+.\adb.exe version
+.\adb.exe devices -l
+# 将 demo-serial 换成刚看到的目标序列号；这些命令只读。
+.\adb.exe -s demo-serial shell getprop ro.product.device
+.\adb.exe -s demo-serial shell getprop ro.build.fingerprint
+.\adb.exe -s demo-serial shell getprop ro.build.version.incremental
+.\adb.exe -s demo-serial shell getprop ro.boot.slot_suffix
+.\adb.exe -s demo-serial shell uname -r
+```
+
+**交接方式：**让一个有权限操作你这台电脑的 Agent 从这份 README 和仓库的 [`scripts/` 目录](scripts/) 开始，结合机主操作完成上述 USB 授权。仓库提供的是实施指引和通用构建辅助脚本，**没有一键安装或刷写脚本**。如果 Agent 在云端、看不到连接手机的那台电脑，只安排它做离线构建和审阅；真机步骤由机主或具备本机权限的 Agent 单独执行。
+
+## WSL2 推荐编译路线
+
+**Windows 负责 USB，WSL2 负责 ARM64 Android 内核交叉编译。** 实测是 **Windows x64 → Rocky Linux x86_64（WSL2）→ Android ARM64**。在 PowerShell 用 `wsl -l -v` 确认发行版是 WSL **2**；进 WSL 后用 `uname -m` 确认主机架构，下载对应**主机**的 Android Clang 预编译工具。目标架构是 `arm64`，不需要安装 ARM64 WSL，也不在手机容器里编译或替换 WSL 自身的内核。Windows 直接使用 Platform-Tools 控制 USB，本方案不依赖 USB 转发到 WSL。
+
+- **先选 ROM 的原始构建路线。** 如果维护者提供对应 manifest、Kleaf/Bazel 目标、构建说明和工具链，把它们作为第一选择。不要拿任意 GKI 压缩包或 `defconfig` 代替设备配置。只有能复现同一配置、工具链和 ABI 输入时，才走独立 Kbuild 路线。这个案例用 Linux 版 Android Clang r510928（11368308），其 clang 版本字符串包含 `477610d4d0d988e69dbc3fae4fe86bff3f07f2b5`；这不是其他 ROM 的通用要求。
+- **源码和编译输出都放 WSL 的 Linux 文件系统。** 示例 `~/marble-kernel/src`、`~/marble-kernel/out-baseline`、`~/marble-kernel/out-candidate`。不要在 `/mnt/c`、`/mnt/d` 上直接编译；构建产物和哈希核对完才复制到 Windows。[微软 WSL 文件系统说明](https://learn.microsoft.com/en-us/windows/wsl/filesystems)。
+- **同一工具链，先原版后候选。** 列出主机工具和版本；确保能找到 `make`、`git`、`python3`、`bc`、`bison`、`flex`、`xz`、OpenSSL 和相应开发库，其他如 ELF、pahole、device tree 工具按 ROM 配置补齐。先在全新的基线输出目录完成未打补丁构建；候选另开输出目录，用同一 ABI 输入。如果走 Kbuild，设置 `ARCH=arm64 LLVM=1`，把固定版本的 Android Clang 和配套 LLVM 工具放到 `PATH` 前面；构建目标为 `Image modules`，并保留展开后的 `.config` 与 `Module.symvers`。**这些参数并不替代 ROM 构建入口、配置合并或符号列表生成。**
+- **不要盲目开满并行。** 确认可用磁盘、内存和 CPU，再选 `-j`；排错先降低并行，保留完整日志并看第一个真实错误，不要只看最后的 `make: Error 2`。从 Windows 传长命令时，优先保存 **LF 换行**的 Bash 脚本再在 WSL 内执行，避免 PowerShell 先展开 Bash 变量。
+
+### 这次 WSL2 实际踩到的坑
+
+| 现象 | 实际原因和处理 |
+| --- | --- |
+| 手工构建缺 `abi_symbollist.raw`，首次重建列表又触发断言 | 设备配置开启了符号裁剪，Kleaf 会准备这份表；裸 Kbuild 不会替你准备。第一次只匹配到部分列表。按该提交 `BUILD.bazel` 中的 ARM64 KMI 目标重新收集通用和全部附加列表，核对 Xiaomi、Qualcomm 项都包含，再生成基线与候选共用的表。该案例输入共 36 份，**不同提交不能照抄数量或复用旧表**。不要用空表或关闭符号裁剪过关。 |
+| `certs/signing_key.pem` 生成失败，OpenSSL 报 `invalid digest`；主机证书工具也有接口差异 | 这是主机工具链兼容问题，优先回到 ROM 固定的主机工具。这个案例仅把**离线诊断基线**的临时证书摘要调整为 SHA-256，并只对主机 `extract-cert.o` 使用其兼容分支；最终候选重新核对原有模块的签名与信任链，使用匹配的公开证书，不把诊断证书当发布签名。不调低系统全局密码策略、不关闭模块签名保护。 |
+| `xz: command not found`，随后 `kheaders_data.tar.xz` 失败 | WSL 发行版缺少主机上的 `xz`。从发行版软件源补齐后重跑。不删内核配置来跳过这个步骤。 |
+
+如果不能解释基线和候选出现的 CRC 差异、`task_struct` 偏移变化，或者现有厂商签名模块不再受信任，留在离线阶段，不拿手机启动来试错。
+
 ## 实施顺序
 
 1. **确认基线。** 从你的 ROM 项目找到与本机精确 build 对应的源码、工具链与构建入口。先保存该版本的原始启动镜像和已验证可用的 root 备份，记录槽位、版本和 SHA-256。示例 [marble 源码 revision](https://github.com/tgiraud2007/android_kernel_xiaomi_sm8450-6.6/commit/c21d0d6eab690c27df16f1575d90f782116dc41b) 只供对照。案例采用 Android clang r510928（构建号 11368308），不要据此替代你的 ROM 明确指定的编译器。
